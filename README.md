@@ -1,23 +1,95 @@
 # Craft Podium MCP Tools
 
-Local, deterministic MCP tools for B2B documents and marketing utilities. No network calls, credentials, or external APIs are used.
+Twelve deterministic tools for invoice checks, B2B documents, and developer workflows. Connect an MCP client to a local process over stdio or Streamable HTTP. No API key is required. The server processes tool inputs in memory and makes no outbound calls while serving tools.
 
-## Connect in 30 seconds
+## Run locally
 
-Add this to Claude Desktop or Cursor MCP settings:
-
-```json
-{"mcpServers":{"craftpodium-tools":{"command":"npx","args":["-y","@craftpodium/mcp-tools"]}}}
-```
-
-No API key is required and payloads are not stored. The server provides deterministic finance, validation, document, conversion, and accessibility utilities for Claude, Cursor, Windsurf, and other MCP clients.
+Requires Node.js 20 or later.
 
 ```bash
-npm install && npm run build
-craftpodium-mcp                 # stdio
-craftpodium-mcp --http --port 3100 --host 127.0.0.1
+npm ci
+npm run build
+node dist/index.js
 ```
 
-Configure the command as `@craftpodium/mcp-tools` in Claude Desktop, Cursor, Windsurf, or ChatGPT. See [Craft Podium MCP](https://craftpodium.com/en/mcp/) and [Invoice Audit](https://craftpodium.com/en/tools/invoice-audit/).
+### Claude Desktop and Cursor over stdio
 
-MIT License.
+Add the entry to Claude Desktop's `claude_desktop_config.json` or Cursor's `.cursor/mcp.json`. Replace the example path with the absolute path to the built entry point. Use the absolute Node.js executable path if your client cannot find `node`.
+
+```json
+{
+  "mcpServers": {
+    "craftpodium-tools": {
+      "command": "node",
+      "args": ["/absolute/path/to/craftpodium-mcp/dist/index.js"]
+    }
+  }
+}
+```
+
+To install the local build as an executable, run `npm pack` and install the generated tarball with `npm install -g ./craftpodium-mcp-tools-0.1.0.tgz`. Use `craftpodium-mcp` as the command with an empty args array. See the [MCP guide to connecting local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+
+### Streamable HTTP
+
+```bash
+node dist/index.js --http --port 3100
+curl http://127.0.0.1:3100/health
+```
+
+Add the local endpoint to a client that supports Streamable HTTP. For Cursor, use this entry in `.cursor/mcp.json`.
+
+```json
+{
+  "mcpServers": {
+    "craftpodium-tools": {
+      "url": "http://127.0.0.1:3100/mcp"
+    }
+  }
+}
+```
+
+The HTTP server binds to `127.0.0.1` and accepts the matching `Host` authorities for `127.0.0.1` and `localhost`. If an `Origin` header is supplied, it must be a matching loopback origin. The endpoint is stateless and uses JSON responses for MCP requests. HTTP clients send JSON-RPC to `POST /mcp` with `Content-Type: application/json` and `Accept: application/json, text/event-stream`. There is no authentication. Run it on the same machine as your client. [Streamable HTTP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+## Tools
+
+`tools/list` describes each input with JSON Schema. Pass the fields directly in `tools/call` arguments. Results are returned in a JSON text content item.
+
+| Tool | What it returns |
+| --- | --- |
+| `audit_invoice_lines` | Row calculations, subtotal and tax checks, duplicate entries and rate differences. |
+| `validate_iban` | Normalized IBAN, structural checks and MOD-97 result. |
+| `validate_tax_id` | Russian INN, OGRN and OGRNIP checksum results, KPP format and country-specific EU VAT formats. |
+| `calculate_vat_and_margin` | VAT-inclusive or VAT-exclusive amounts, profit, margin, markup and break-even units. |
+| `generate_invoice_document` | An invoice as HTML, Markdown and structured JSON. |
+| `generate_nda_document` | An English or Russian NDA draft, with mutual or unilateral obligations and optional governing law, term and penalty. |
+| `build_payment_qr_payload` | Text to encode as an EPC SEPA or GOST R 56042-2014 payment QR code. |
+| `explain_cron_schedule` | Next UTC occurrence times for numeric five-field cron expressions. |
+| `json_to_typescript` | TypeScript declarations inferred from one JSON sample. |
+| `diff_structured_csv` | Added and removed rows, plus changed fields when a unique key column is supplied. |
+| `build_utm_url` | An HTTP or HTTPS campaign URL with encoded query parameters. |
+| `check_wcag_contrast` | Contrast ratio with AA and AAA thresholds for normal and large text. |
+
+### Tool details
+
+- The argument limit is 200,000 UTF-8 bytes of compact JSON per call. HTTP requests and stdio messages allow a small envelope for MCP framing. Deeper or overly complex inputs and oversized fields are rejected.
+- Use decimal strings for money and quantities, such as `"122.00"`. Money uses integer cents with half-up line rounding. Set `taxRate` to check a single stated rate. Provide one `invoiceNumbers` entry per document to detect duplicate numbers in a batch. For older clients, repeated per-line `invoiceNo` values are treated as duplicate records when `invoiceNumbers` is absent.
+- `totalDiscrepancy` sums absolute monetary differences per finding. Independent checks can flag the same dollars, so use the breakdown to investigate the total. Duplicate numbers without amounts are counted but have no monetary delta.
+- Tax identifiers are checked offline. EU VAT checks cover national formats without VIES registration lookup. The comparison and document tools use only the supplied data. Review draft agreements before signing. [European Commission guide to VAT identification numbers](https://taxation-customs.ec.europa.eu/taxation/vat/vat-directive/vat-identification-numbers_en)
+- For SEPA or GOST, use `scheme: "sepa"` or `scheme: "ru"`. GOST needs the bank name, nine-digit BIC and correspondent account. SEPA needs the BIC when the transaction involves a payment provider outside the EEA. The tool enforces this for a non-EEA beneficiary and accepts a BIC when the payer's provider requires it. [EPC SEPA QR guidelines](https://www.europeanpaymentscouncil.eu/sites/default/files/kb/file/2024-03/EPC069-12%20v3.1%20Quick%20Response%20Code%20-%20Guidelines%20to%20Enable%20the%20Data%20Capture%20for%20the%20Initiation%20of%20an%20SCT.pdf)
+- For repeatable cron results pass an ISO timestamp in `from`. The search starts strictly after that time and scans up to eight years. CSV comparison reads quoted values and CRLF or LF records. Both tables must have the same columns.
+
+See the [Craft Podium MCP](https://craftpodium.com/en/mcp/) project page and the browser-based [Invoice & 3PL PDF Audit](https://craftpodium.com/en/tools/invoice-audit/).
+
+## Verify and package
+
+```bash
+npm run build
+npm test
+npm run e2e
+node test/mutations.mjs
+npm pack --dry-run
+```
+
+The end-to-end test launches real MCP clients over both transports. The mutation test edits and rebuilds temporary copies of the TypeScript source before checking that each regression fails its test. Generated files in `dist/` ship with the npm package and are ignored by Git.
+
+MIT licensed. See [LICENSE](LICENSE).

@@ -1,13 +1,166 @@
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import * as f from './tools/index.js';
-export const names=['audit_invoice_lines','validate_iban','validate_tax_id','calculate_vat_and_margin','generate_invoice_document','generate_nda_document','build_payment_qr_payload','explain_cron_schedule','json_to_typescript','diff_structured_csv','build_utm_url','check_wcag_contrast'] as const;
-export const schemas:any=Object.fromEntries(names.map(n=>[n,{type:'object',properties:{input:{type:'object'}},description:`Deterministic ${n}`,required:[]} ]));
-const fn:any={audit_invoice_lines:f.auditInvoice,validate_iban:(a:any)=>f.validateIban(a.iban),validate_tax_id:(a:any)=>f.validateTaxId(a.value,a.country),calculate_vat_and_margin:f.vatMargin,generate_invoice_document:f.invoice,generate_nda_document:f.nda,build_payment_qr_payload:f.paymentQr,explain_cron_schedule:f.cron,json_to_typescript:f.jsonTypes,diff_structured_csv:f.csvDiff,build_utm_url:f.utm,check_wcag_contrast:f.contrast};
-export function listTools(){return names.map(name=>({name,description:`Deterministic local ${name}`,inputSchema:schemas[name]}));}
-export function call(name:string,args:any){if(!fn[name])throw new Error(`Unknown tool ${name}`);return fn[name](args);}
-export function makeServer(){const s=new Server({name:'craftpodium-mcp',version:'0.2.0'},{capabilities:{tools:{}}});s.setRequestHandler(ListToolsRequestSchema,async()=>({tools:listTools()}));s.setRequestHandler(CallToolRequestSchema,async(req)=>{try{return {content:[{type:'text',text:JSON.stringify(call(req.params.name,req.params.arguments||{}))}]};}catch(e){return {isError:true,content:[{type:'text',text:String(e)}]};}});return s;}
-export async function runHttp(port=3100,host='127.0.0.1'){const allow=new Set([`${host}:${port}`,host==='127.0.0.1'?`localhost:${port}`:host]);const server=createServer(async(req,res)=>{if(!allow.has(req.headers.host||'')){res.writeHead(421);return res.end('invalid host');}if(req.url==='/health'){res.writeHead(200,{'content-type':'application/json'});return res.end('{"status":"ok"}');}if(req.method!=='POST'){res.writeHead(405);return res.end('POST required');}let body='';for await(const chunk of req)body+=chunk;let msg:any;try{msg=JSON.parse(body);}catch{res.writeHead(400);return res.end('invalid json');}let result:any;if(msg.method==='tools/list')result={tools:listTools()};else if(msg.method==='tools/call')try{result={content:[{type:'text',text:JSON.stringify(call(msg.params?.name,msg.params?.arguments||{}))}]};}catch(e){result={isError:true,content:[{type:'text',text:String(e)}]};}else if(msg.method==='initialize')result={protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'craftpodium-mcp',version:'0.2.0'}};else result={};res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({jsonrpc:'2.0',id:msg.id,result}));});return new Promise<void>(resolve=>server.listen(port,host,()=>resolve()));}
-export async function runStdio(){await makeServer().connect(new StdioServerTransport());}
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { ZodType, ZodTypeDef } from 'zod';
+import { zodToJsonSchema } from 'zod-to-json-schema';
+import {
+  MAX_INPUT, assertInputBudget, auditSchema, ibanSchema, taxSchema, vatSchema, invoiceSchema, ndaSchema,
+  paymentSchema, cronSchema, jsonTypesSchema, csvDiffSchema, utmSchema, contrastSchema,
+} from './schemas.js';
+import * as tools from './tools/index.js';
+
+const serverInfo = { name: 'craftpodium-mcp', version: '0.1.0' };
+const maxMessageBytes = MAX_INPUT + 8_192;
+
+function defineTool<Args>(description: string, schema: ZodType<Args, ZodTypeDef, unknown>, run: (args: Args) => unknown) {
+  const json = zodToJsonSchema(schema, { $refStrategy: 'none' });
+  if (!('type' in json) || json.type !== 'object' || !('properties' in json)) {
+    throw new Error('Tool input schema must be a JSON Schema object with properties');
+  }
+  const inputSchema: Tool['inputSchema'] = { ...json, required: json.required ?? [] };
+  return {
+    description,
+    inputSchema,
+    call(value: unknown) {
+      const parsed = schema.safeParse(value);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0];
+        throw new Error(`${firstIssue.path.join('.') || 'arguments'}: ${firstIssue.message}`);
+      }
+      return run(parsed.data);
+    },
+  };
+}
+
+const registry = {
+  audit_invoice_lines: defineTool('Audit invoice math, duplicates, tax and contracted unit rates.', auditSchema, tools.auditInvoice),
+  validate_iban: defineTool('Check an IBAN and normalize its formatting.', ibanSchema, args => tools.validateIban(args.iban)),
+  validate_tax_id: defineTool('Check a Russian tax identifier or country-specific EU VAT format.', taxSchema, args => tools.validateTaxId(args.value, args.country)),
+  calculate_vat_and_margin: defineTool('Calculate inclusive or exclusive VAT, margin, markup and break-even units.', vatSchema, tools.vatMargin),
+  generate_invoice_document: defineTool('Generate invoice HTML, Markdown and structured data.', invoiceSchema, tools.invoice),
+  generate_nda_document: defineTool('Generate an English or Russian mutual or unilateral NDA draft.', ndaSchema, tools.nda),
+  build_payment_qr_payload: defineTool('Build an EPC SEPA or GOST R 56042-2014 payment QR payload.', paymentSchema, tools.paymentQr),
+  explain_cron_schedule: defineTool('Explain a five-field UTC cron expression and find its next runs.', cronSchema, tools.cron),
+  json_to_typescript: defineTool('Infer TypeScript declarations from a sample JSON value.', jsonTypesSchema, tools.jsonTypes),
+  diff_structured_csv: defineTool('Compare CSV rows and optionally report keyed cell changes.', csvDiffSchema, tools.csvDiff),
+  build_utm_url: defineTool('Add campaign parameters to an HTTP or HTTPS URL.', utmSchema, tools.utm),
+  check_wcag_contrast: defineTool('Calculate WCAG contrast and text thresholds for two colors.', contrastSchema, tools.contrast),
+};
+
+export const names = Object.keys(registry) as (keyof typeof registry)[];
+
+export function listTools(): Tool[] {
+  return names.map(name => ({
+    name, description: registry[name].description, inputSchema: registry[name].inputSchema,
+  }));
+}
+
+export function call(name: string, args: unknown): unknown {
+  if (!Object.hasOwn(registry, name)) throw new Error('Unknown tool');
+  assertInputBudget(args);
+  return registry[name as keyof typeof registry].call(args);
+}
+
+export function makeServer(): Server {
+  const server = new Server(serverInfo, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listTools() }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    try {
+      return { content: [{ type: 'text', text: JSON.stringify(call(params.name, params.arguments ?? {})) }] };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Tool execution failed';
+      return { isError: true, content: [{ type: 'text', text: message }] };
+    }
+  });
+  return server;
+}
+
+export async function runStdio(): Promise<void> {
+  const transport = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: maxMessageBytes });
+  await makeServer().connect(transport);
+}
+
+function sendError(response: ServerResponse, status: number, message: string, code = -32000): void {
+  response.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' });
+  response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code, message } }));
+}
+
+class MessageTooLarge extends Error {}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const declaredBytes = request.headers['content-length'];
+  if (declaredBytes !== undefined && Number(declaredBytes) > maxMessageBytes) throw new MessageTooLarge();
+  let bytes = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    bytes += buffer.length;
+    if (bytes > maxMessageBytes) throw new MessageTooLarge();
+    chunks.push(buffer);
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes)));
+}
+
+export async function runHttp(port = 3100, host = '127.0.0.1') {
+  if (host !== '127.0.0.1') throw new Error('HTTP transport must bind to 127.0.0.1');
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error('Invalid HTTP port');
+  const server = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 }, async (request, response) => {
+    const address = server.address();
+    const boundPort = address && typeof address !== 'string' ? address.port : port;
+    const authority = request.headers.host;
+    const hosts = boundPort === 80
+      ? ['127.0.0.1', 'localhost', '127.0.0.1:80', 'localhost:80']
+      : [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`];
+    const hostHeaders = request.headersDistinct.host;
+    if (!authority || hostHeaders?.length !== 1 || !hosts.includes(authority)) {
+      return sendError(response, 421, 'Host not allowed');
+    }
+    const origin = request.headers.origin;
+    if (origin !== undefined && !hosts.some(allowed => origin === `http://${allowed}`)) {
+      return sendError(response, 403, 'Origin not allowed');
+    }
+    if (request.url === '/health' && request.method === 'GET') {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      return response.end('{"status":"ok"}');
+    }
+    if (request.url !== '/mcp') return sendError(response, 404, 'Not found');
+    if (request.method !== 'POST') {
+      response.setHeader('Allow', 'POST');
+      return sendError(response, 405, 'Method not allowed');
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
+      return sendError(response, 415, 'Use Content-Type: application/json');
+    }
+
+    let body: unknown;
+    try {
+      body = await readJson(request);
+    } catch (error) {
+      request.resume();
+      return error instanceof MessageTooLarge
+        ? sendError(response, 413, 'Request exceeds message size limit')
+        : sendError(response, 400, 'Invalid JSON body', -32700);
+    }
+
+    const mcp = makeServer();
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    response.once('close', () => { void mcp.close().catch(() => undefined); });
+    try {
+      await mcp.connect(transport);
+      await transport.handleRequest(request, response, body);
+    } catch {
+      if (!response.headersSent) sendError(response, 500, 'Internal server error', -32603);
+      else if (!response.writableEnded) response.end();
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  return server;
+}
