@@ -1,0 +1,4 @@
+import { readFileSync, writeFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process';
+const file='src/tools/core.ts'; const original=readFileSync(file,'utf8');
+const muts=[['vat','10000n+rate','100n+rate'],['inn','[3,7,2,4,10,3,5,9,4,6,8]','[7,2,4,10,3,5,9,4,6,8,0]'],['iban','mod97(rearr)===1','mod97(rearr)===2'],['xss','esc(l.name)','l.name']];
+try { for(const [id,from,to] of muts){const mutated=original.replace(from,to); if(mutated===original)throw Error(`mutation ${id} not applied`); writeFileSync(file,mutated); let red=false; try{execFileSync('npm',['run','build'],{stdio:'ignore'});execFileSync('npm',['test'],{stdio:'ignore'});}catch{red=true;} if(!red)throw Error(`${id} did not fail RED`); writeFileSync(file,original); execFileSync('npm',['run','build'],{stdio:'ignore'}); execFileSync('npm',['test'],{stdio:'ignore'}); console.log(`RED->GREEN confirmed: ${id}`); } } finally { writeFileSync(file,original); }
