@@ -2,37 +2,45 @@
 
 Twelve deterministic tools for invoice checks, B2B documents, and developer workflows. Connect an MCP client to a local process over stdio or Streamable HTTP. No API key is required. The server processes tool inputs in memory and makes no outbound calls while serving tools.
 
-## Run locally
+## Quick start (via GitHub)
 
-Requires Node.js 20 or later.
+Requires Node.js 20 or later. Run directly with `npx` (no clone needed):
 
 ```bash
-npm ci
-npm run build
-node dist/index.js
+npx -y github:signmark/craftpodium-mcp
 ```
 
 ### Claude Desktop and Cursor over stdio
 
-Add the entry to Claude Desktop's `claude_desktop_config.json` or Cursor's `.cursor/mcp.json`. Replace the example path with the absolute path to the built entry point. Use the absolute Node.js executable path if your client cannot find `node`.
+Add the entry to Claude Desktop's `claude_desktop_config.json` or Cursor's `.cursor/mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "craftpodium-tools": {
-      "command": "node",
-      "args": ["/absolute/path/to/craftpodium-mcp/dist/index.js"]
+      "command": "npx",
+      "args": ["-y", "github:signmark/craftpodium-mcp"]
     }
   }
 }
 ```
 
-To install the local build as an executable, run `npm pack` and install the generated tarball with `npm install -g ./craftpodium-mcp-tools-0.1.0.tgz`. Use `craftpodium-mcp` as the command with an empty args array. See the [MCP guide to connecting local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+### Run from a local clone
+
+```bash
+git clone https://github.com/signmark/craftpodium-mcp.git
+cd craftpodium-mcp
+npm ci
+npm run build
+node dist/index.js
+```
+
+Or point `command` to `node` with `args: ["/absolute/path/to/craftpodium-mcp/dist/index.js"]`. See the [MCP guide to connecting local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
 
 ### Streamable HTTP
 
 ```bash
-node dist/index.js --http --port 3100
+npx -y github:signmark/craftpodium-mcp --http --port 3100
 curl http://127.0.0.1:3100/health
 ```
 

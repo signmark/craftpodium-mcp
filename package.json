@@ -14,7 +14,16 @@
     "e2e": "node test/e2e.mjs",
     "pack:check": "npm pack --dry-run",
     "start": "node dist/index.js",
+    "prepare": "npm run build",
     "prepack": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/signmark/craftpodium-mcp.git"
+  },
+  "homepage": "https://craftpodium.com/en/mcp/",
+  "bugs": {
+    "url": "https://github.com/signmark/craftpodium-mcp/issues"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
