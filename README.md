@@ -2,13 +2,15 @@
 
 Twelve deterministic tools for invoice checks, B2B documents, and developer workflows. Connect an MCP client to a local process over stdio or Streamable HTTP. No API key is required. The server processes tool inputs in memory and makes no outbound calls while serving tools.
 
-## Quick start (via GitHub)
+## Quick start
 
-Requires Node.js 20 or later. Run directly with `npx` (no clone needed):
+Requires Node.js 20 or later. Run directly from npm with `npx` (no clone needed):
 
 ```bash
-npx -y github:signmark/craftpodium-mcp
+npx -y craftpodium-mcp
 ```
+
+Package on npm: [npmjs.com/package/craftpodium-mcp](https://www.npmjs.com/package/craftpodium-mcp)
 
 ### Claude Desktop and Cursor over stdio
 
@@ -19,7 +21,7 @@ Add the entry to Claude Desktop's `claude_desktop_config.json` or Cursor's `.cur
   "mcpServers": {
     "craftpodium-tools": {
       "command": "npx",
-      "args": ["-y", "github:signmark/craftpodium-mcp"]
+      "args": ["-y", "craftpodium-mcp"]
     }
   }
 }
@@ -40,7 +42,7 @@ Or point `command` to `node` with `args: ["/absolute/path/to/craftpodium-mcp/dis
 ### Streamable HTTP
 
 ```bash
-npx -y github:signmark/craftpodium-mcp --http --port 3100
+npx -y craftpodium-mcp --http --port 3100
 curl http://127.0.0.1:3100/health
 ```
 
