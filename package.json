@@ -1,5 +1,5 @@
 {
-  "name": "@craftpodium/mcp-tools",
+  "name": "craftpodium-mcp",
   "version": "0.1.0",
   "type": "module",
   "bin": {
