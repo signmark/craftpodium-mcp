@@ -41,7 +41,7 @@ try {
     const file = join(directory, 'src/tools', module + '.ts');
     const original = await readFile(file, 'utf8');
     assert.equal(original.split(from).length, 2, label);
-    const testArgs = ['--test', '--test-name-pattern', testName, 'test/tools.test.js'];
+    const testArgs = ['--test', '--test-reporter=tap', '--test-name-pattern', testName, 'test/tools.test.js'];
     await writeFile(file, original.replace(from, to));
     build();
     verify(run(testArgs), 1);
