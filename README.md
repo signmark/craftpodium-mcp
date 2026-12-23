@@ -1,5 +1,7 @@
 # Craft Podium MCP Tools
 
+[![Craft Podium MCP server](https://glama.ai/mcp/servers/signmark/craftpodium-mcp/badge)](https://glama.ai/mcp/servers/signmark/craftpodium-mcp)
+
 Twelve deterministic tools for invoice checks, B2B documents, and developer workflows. Connect an MCP client to a local process over stdio or Streamable HTTP. No API key is required. The server processes tool inputs in memory and makes no outbound calls while serving tools.
 
 ## Quick start
