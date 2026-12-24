@@ -176,3 +176,14 @@ export const contrastSchema = z.object({
   foreground: hex('Foreground color in #RGB or #RRGGBB'),
   background: hex('Background color in #RGB or #RRGGBB'),
 }).strict();
+
+export const clipsCreateSchema = z.object({
+  youtubeUrl: z.string().min(10).max(500).describe('Public YouTube video URL (youtube.com or youtu.be).'),
+  clipCount: z.number().int().min(1).max(10).optional().describe('Optional target number of clips (1-10).'),
+  language: z.enum(['en', 'ru']).optional().describe('Optional language hint for captions (en or ru).'),
+}).strict();
+
+export const clipsJobStatusSchema = z.object({
+  jobId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/).describe('Clip job identifier returned by clips_create_job.'),
+  token: z.string().min(1).max(256).optional().describe('Optional job access token if required by the backend.'),
+}).strict();

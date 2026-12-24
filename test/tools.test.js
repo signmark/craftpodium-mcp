@@ -167,7 +167,7 @@ test('WCAG thresholds use the unrounded contrast ratio', () => {
 });
 
 test('12 canonical schemas expose actual fields and the server enforces input budgets', () => {
-  assert.deepEqual(listTools().map(tool => tool.name), canonicalTools);
+  assert.deepEqual(listTools().map(tool => tool.name), [...canonicalTools, 'clips_create_job', 'clips_job_status']);
   for (const { name, inputSchema } of listTools()) {
     assert.ok(inputSchema.required.length, name);
     assert.ok(!Object.hasOwn(inputSchema.properties, 'input'), name);

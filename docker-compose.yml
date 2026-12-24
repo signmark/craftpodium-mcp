@@ -1,0 +1,15 @@
+services:
+  craftpodium-mcp:
+    build: .
+    container_name: craftpodium-mcp
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: "18096"
+      HOST: "127.0.0.1"
+      CP_CLIPS_URL: "http://127.0.0.1:18095"
+      TRUST_PROXY: "1"
+      ALLOWED_HOSTS: "127.0.0.1,localhost,mcp.craftpodium.com,craftpodium.com"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true

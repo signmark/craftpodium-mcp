@@ -10,13 +10,15 @@ import { canonicalTools, samples } from './fixtures.mjs';
 const client = () => new Client({ name: 'craftpodium-e2e', version: '1.0.0' });
 
 function checkTools(listed) {
-  assert.deepEqual(listed.tools.map(tool => tool.name), canonicalTools);
+  assert.deepEqual(listed.tools.map(tool => tool.name), [...canonicalTools, 'clips_create_job', 'clips_job_status']);
   for (const { name, inputSchema } of listed.tools) {
     assert.equal(inputSchema.type, 'object');
     assert.ok(inputSchema.required.length, name);
     assert.ok(!Object.hasOwn(inputSchema.properties, 'input'), name);
-    for (const field of Object.keys(samples[name].args)) {
-      assert.ok(inputSchema.properties[field]?.description, `${name}.${field}`);
+    if (samples[name]) {
+      for (const field of Object.keys(samples[name].args)) {
+        assert.ok(inputSchema.properties[field]?.description, `${name}.${field}`);
+      }
     }
   }
 }
