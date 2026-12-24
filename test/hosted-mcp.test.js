@@ -65,7 +65,11 @@ test('hosted server serves /health, /, OPTIONS, MCP initialize/tools/list/tools/
     assert.equal(opt.status, 204);
     assert.equal(opt.headers['access-control-allow-origin'], '*');
 
-    // Host header DNS-rebinding protection
+    // Host header DNS-rebinding protection: allow craftpodium.com & mcp.craftpodium.com, reject unknown
+    const mainHost = await rawReq(port, '/health', { headers: { Host: 'craftpodium.com' } });
+    assert.equal(mainHost.status, 200);
+    const mcpHost = await rawReq(port, '/health', { headers: { Host: 'mcp.craftpodium.com' } });
+    assert.equal(mcpHost.status, 200);
     const badHost = await rawReq(port, '/health', { headers: { Host: 'evil.example' } });
     assert.equal(badHost.status, 421);
 

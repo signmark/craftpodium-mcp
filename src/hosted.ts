@@ -91,7 +91,7 @@ export async function runHostedHttp(options: HostedOptions = {}) {
   const trustProxy = options.trustProxy ?? process.env.TRUST_PROXY === '1';
   const rawAllowed = options.allowedHosts ?? (process.env.ALLOWED_HOSTS
     ? process.env.ALLOWED_HOSTS.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
-    : ['127.0.0.1', 'localhost', 'mcp.craftpodium.com']);
+    : ['127.0.0.1', 'localhost', 'mcp.craftpodium.com', 'craftpodium.com']);
   const allowedHosts = new Set(rawAllowed);
   const now = options.now ?? (() => Date.now());
   const mcpLimiter = createRateLimiter(options.mcpPerMin ?? 60, 60_000, now);
