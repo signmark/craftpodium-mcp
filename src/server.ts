@@ -8,11 +8,12 @@ import { zodToJsonSchema } from 'zod-to-json-schema';
 import {
   MAX_INPUT, assertInputBudget, auditSchema, ibanSchema, taxSchema, vatSchema, invoiceSchema, ndaSchema,
   paymentSchema, cronSchema, jsonTypesSchema, csvDiffSchema, utmSchema, contrastSchema,
+  clipsCreateSchema, clipsJobStatusSchema,
 } from './schemas.js';
 import * as tools from './tools/index.js';
 
-const serverInfo = { name: 'craftpodium-mcp', version: '0.1.0' };
-const maxMessageBytes = MAX_INPUT + 8_192;
+export const serverInfo = { name: 'craftpodium-mcp', version: '0.1.0' };
+export const maxMessageBytes = MAX_INPUT + 8_192;
 
 function defineTool<Args>(description: string, schema: ZodType<Args, ZodTypeDef, unknown>, run: (args: Args) => unknown) {
   const json = zodToJsonSchema(schema, { $refStrategy: 'none' });
@@ -47,6 +48,8 @@ const registry = {
   diff_structured_csv: defineTool('Compare CSV rows and optionally report keyed cell changes.', csvDiffSchema, tools.csvDiff),
   build_utm_url: defineTool('Add campaign parameters to an HTTP or HTTPS URL.', utmSchema, tools.utm),
   check_wcag_contrast: defineTool('Calculate WCAG contrast and text thresholds for two colors.', contrastSchema, tools.contrast),
+  clips_create_job: defineTool('Create a vertical 9:16 clipping job on clips.craftpodium.com from a YouTube URL.', clipsCreateSchema, args => tools.clipsCreateJob(args)),
+  clips_job_status: defineTool('Check the processing phase, clips and outputs of a clips.craftpodium.com job.', clipsJobStatusSchema, args => tools.clipsJobStatus(args)),
 };
 
 export const names = Object.keys(registry) as (keyof typeof registry)[];
@@ -68,7 +71,8 @@ export function makeServer(): Server {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listTools() }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     try {
-      return { content: [{ type: 'text', text: JSON.stringify(call(params.name, params.arguments ?? {})) }] };
+      const result = await Promise.resolve(call(params.name, params.arguments ?? {}));
+      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Tool execution failed';
       return { isError: true, content: [{ type: 'text', text: message }] };
@@ -82,14 +86,14 @@ export async function runStdio(): Promise<void> {
   await makeServer().connect(transport);
 }
 
-function sendError(response: ServerResponse, status: number, message: string, code = -32000): void {
+export function sendError(response: ServerResponse, status: number, message: string, code = -32000): void {
   response.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' });
   response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code, message } }));
 }
 
-class MessageTooLarge extends Error {}
+export class MessageTooLarge extends Error {}
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
+export async function readJson(request: IncomingMessage): Promise<unknown> {
   const declaredBytes = request.headers['content-length'];
   if (declaredBytes !== undefined && Number(declaredBytes) > maxMessageBytes) throw new MessageTooLarge();
   let bytes = 0;
