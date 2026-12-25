@@ -145,13 +145,34 @@ test('local hosted HTTP server rejects malformed/oversized/host-spoofed requests
   });
   assert.equal(badJson.status, 400);
 
-  // Empty array [] -> 400
+  // Empty array [] and invalid JSON-RPC batch [{}] -> 400 / -32600
   const emptyArr = await fetch(`${base}/mcp`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
     body: '[]',
   });
   assert.equal(emptyArr.status, 400);
+  assert.equal((await emptyArr.json()).error?.code, -32600);
+
+  const invalidBatch = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: '[{}]',
+  });
+  assert.equal(invalidBatch.status, 400);
+  assert.equal((await invalidBatch.json()).error?.code, -32600);
+
+  // OPTIONS preflight allows MCP-Protocol-Version
+  const preflight = await fetch(`${base}/mcp`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://craftpodium.com',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type, mcp-protocol-version',
+    },
+  });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get('access-control-allow-headers') || '', /MCP-Protocol-Version/i);
 
   // Foreign Origin -> 403 without ACAO
   const evilOrigin = await fetch(`${base}/mcp`, {
@@ -251,6 +272,27 @@ test('R2: batch rate limit charges per operation & clips upstream bounds/sanitiz
   assert.equal(firstBatch.status, 200);
   const secondBatch = await batchCall(2);
   assert.equal(secondBatch.status, 429);
+
+  // R3: exact Retry-After calculation for batch (2 @ t=0, 2 @ t=10s, batch 4 @ t=10s -> Retry-After=60, retry @ t=70s -> 200)
+  let clock = 1_000_000;
+  const timedServer = await runHostedHttp({ port: 0, host: '127.0.0.1', mcpPerMin: 5, now: () => clock });
+  t.after(() => new Promise(resolve => timedServer.close(() => resolve())));
+  const tPort = timedServer.address().port;
+  const sendTimed = (count) => fetch(`http://127.0.0.1:${tPort}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify(Array.from({ length: count }, (_, i) => ({
+      jsonrpc: '2.0', id: i + 1, method: 'tools/list',
+    }))),
+  });
+  assert.equal((await sendTimed(2)).status, 200);
+  clock += 10_000;
+  assert.equal((await sendTimed(2)).status, 200);
+  const blocked = await sendTimed(4);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('retry-after'), '60');
+  clock += 60_000; // t = 70s
+  assert.equal((await sendTimed(4)).status, 200);
 
   // Clips upstream error sanitization & 64 KB response cap
   let mode = 'html-error';

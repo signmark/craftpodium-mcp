@@ -48,8 +48,9 @@ function createRateLimiter(limit: number, windowMs: number, now: () => number) {
     const bucket = buckets.get(key) ?? { timestamps: [] };
     bucket.timestamps = bucket.timestamps.filter(ts => ts > cutoff);
     if (bucket.timestamps.length + cost > limit) {
-      const oldest = bucket.timestamps[0] ?? current;
-      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - current) / 1000));
+      const needed = Math.max(1, bucket.timestamps.length + cost - limit);
+      const targetTs = bucket.timestamps[Math.min(needed - 1, bucket.timestamps.length - 1)] ?? current;
+      const retryAfterSec = Math.max(1, Math.ceil((targetTs + windowMs - current) / 1000));
       buckets.set(key, bucket);
       return { allowed: false, retryAfterSec };
     }
@@ -88,7 +89,7 @@ function setSecurityCorsHeaders(response: ServerResponse, allowedOrigin?: string
     response.setHeader('Access-Control-Allow-Origin', allowedOrigin);
   }
   response.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-  response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id');
+  response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version');
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Cache-Control', 'no-store');
 }
@@ -109,6 +110,14 @@ function isAllowedHost(authority: string | undefined, hostHeaders: string[] | un
   if (!authority || hostHeaders?.length !== 1) return false;
   const hostname = authority.replace(/:\d+$/, '').toLowerCase();
   return allowedHosts.has(hostname);
+}
+
+function isValidJsonRpcMessage(item: unknown): boolean {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  const rec = item as Record<string, unknown>;
+  if (rec.jsonrpc !== '2.0') return false;
+  if (typeof rec.method === 'string' && rec.method.length > 0) return true;
+  return 'result' in rec || 'error' in rec;
 }
 
 function countClipsCreateCalls(body: unknown): number {
@@ -212,10 +221,12 @@ export async function runHostedHttp(options: HostedOptions = {}) {
         if (body.length === 0 || body.length > MAX_BATCH_SIZE) {
           return sendError(response, 400, 'Invalid JSON-RPC batch size', -32600);
         }
-        if (body.some(item => item === null || typeof item !== 'object' || Array.isArray(item))) {
+        if (body.some(item => !isValidJsonRpcMessage(item))) {
           return sendError(response, 400, 'Invalid JSON-RPC request', -32600);
         }
         opCost = body.length;
+      } else if (!isValidJsonRpcMessage(body)) {
+        return sendError(response, 400, 'Invalid JSON-RPC request', -32600);
       }
     }
 
