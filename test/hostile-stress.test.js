@@ -162,6 +162,20 @@ test('local hosted HTTP server rejects malformed/oversized/host-spoofed requests
   assert.equal(invalidBatch.status, 400);
   assert.equal((await invalidBatch.json()).error?.code, -32600);
 
+  // R4: boolean id and numeric params -> 400 / -32600
+  for (const payload of [
+    { jsonrpc: '2.0', id: true, method: 'tools/list' },
+    { jsonrpc: '2.0', id: 1, method: 'tools/list', params: 123 },
+  ]) {
+    const res = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error?.code, -32600);
+  }
+
   // OPTIONS preflight allows MCP-Protocol-Version
   const preflight = await fetch(`${base}/mcp`, {
     method: 'OPTIONS',

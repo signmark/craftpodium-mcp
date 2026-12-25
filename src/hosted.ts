@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   MessageTooLarge, makeServer, names, readJson, sendError, serverInfo,
 } from './server.js';
@@ -113,11 +114,7 @@ function isAllowedHost(authority: string | undefined, hostHeaders: string[] | un
 }
 
 function isValidJsonRpcMessage(item: unknown): boolean {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
-  const rec = item as Record<string, unknown>;
-  if (rec.jsonrpc !== '2.0') return false;
-  if (typeof rec.method === 'string' && rec.method.length > 0) return true;
-  return 'result' in rec || 'error' in rec;
+  return JSONRPCMessageSchema.safeParse(item).success;
 }
 
 function countClipsCreateCalls(body: unknown): number {
