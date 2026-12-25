@@ -28,7 +28,9 @@ export function assertInputBudget(value: unknown): void {
         if (entry.key !== undefined) {
           if (entry.key.length > MAX_INPUT) throw new Error('Input exceeds MAX_INPUT');
           if (entry.key.includes('\u0000')) throw new Error('Input must not contain null bytes');
-          if (entry.key === '__proto__') throw new Error('Forbidden object key');
+          if (entry.key === '__proto__' || entry.key === 'constructor' || entry.key === 'prototype') {
+            throw new Error('Forbidden object key');
+          }
           bytes += Buffer.byteLength(JSON.stringify(entry.key)) + 1;
         }
         pending.push({ value: entry.value, depth: item.depth + 1 });
@@ -65,7 +67,10 @@ export const auditSchema = z.object({
   taxRate: money('Optional tax rate in percent, applied to the declared subtotal').optional(),
   grandTotal: money('Declared total including tax'),
   currency: currency.optional(),
-  priceList: z.record(z.string().trim().min(1).max(160), money('Contracted unit price')).optional()
+  priceList: z.record(
+    z.string().min(1).max(160).refine(k => k.trim() === k && k.length > 0, 'Price list keys must not have leading or trailing whitespace'),
+    money('Contracted unit price'),
+  ).optional()
     .describe('Contract rates indexed by exact item name or SKU'),
   invoiceNumbers: z.array(z.union([
     label('Invoice number'),

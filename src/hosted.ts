@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
@@ -11,6 +12,7 @@ export interface HostedOptions {
   host?: string;
   trustProxy?: boolean;
   allowedHosts?: string[];
+  allowedOrigins?: string[];
   mcpPerMin?: number;
   clipsCreatePerHour?: number;
   now?: () => number;
@@ -19,6 +21,9 @@ export interface HostedOptions {
 interface RateBucket {
   timestamps: number[];
 }
+
+const MAX_RATE_LIMIT_KEYS = 10_000;
+const MAX_BATCH_SIZE = 10;
 
 function createRateLimiter(limit: number, windowMs: number, now: () => number) {
   const buckets = new Map<string, RateBucket>();
@@ -29,27 +34,59 @@ function createRateLimiter(limit: number, windowMs: number, now: () => number) {
       if (bucket.timestamps.length === 0) buckets.delete(key);
     }
   };
-  const check = (key: string): { allowed: boolean; retryAfterSec: number } => {
+  const check = (key: string, cost = 1): { allowed: boolean; retryAfterSec: number } => {
     const current = now();
     const cutoff = current - windowMs;
-    if (buckets.size > 10_000) sweep();
+    if (!buckets.has(key) && buckets.size >= MAX_RATE_LIMIT_KEYS) {
+      sweep();
+      while (buckets.size >= MAX_RATE_LIMIT_KEYS) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        buckets.delete(oldestKey);
+      }
+    }
     const bucket = buckets.get(key) ?? { timestamps: [] };
     bucket.timestamps = bucket.timestamps.filter(ts => ts > cutoff);
-    if (bucket.timestamps.length >= limit) {
+    if (bucket.timestamps.length + cost > limit) {
       const oldest = bucket.timestamps[0] ?? current;
       const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - current) / 1000));
       buckets.set(key, bucket);
       return { allowed: false, retryAfterSec };
     }
-    bucket.timestamps.push(current);
+    for (let i = 0; i < cost; i++) bucket.timestamps.push(current);
     buckets.set(key, bucket);
     return { allowed: true, retryAfterSec: 0 };
   };
   return { check, sweep };
 }
 
-function setSecurityCorsHeaders(response: ServerResponse): void {
-  response.setHeader('Access-Control-Allow-Origin', '*');
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://craftpodium.com',
+  'https://www.craftpodium.com',
+  'https://clips.craftpodium.com',
+  'https://mcp.craftpodium.com',
+  'http://localhost',
+  'http://127.0.0.1',
+];
+
+function isAllowedOrigin(origin: string, allowedOrigins: Set<string>): boolean {
+  if (allowedOrigins.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+      return allowedOrigins.has(`http://${parsed.hostname}`);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function setSecurityCorsHeaders(response: ServerResponse, allowedOrigin?: string): void {
+  response.setHeader('Vary', 'Origin');
+  if (allowedOrigin) {
+    response.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+  }
   response.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Mcp-Session-Id');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -62,7 +99,7 @@ function clientIp(request: IncomingMessage, trustProxy: boolean): string {
     const raw = Array.isArray(xff) ? xff[0] : xff;
     if (raw) {
       const first = raw.split(',')[0]?.trim().slice(0, 64);
-      if (first) return first;
+      if (first && isIP(first)) return first;
     }
   }
   return (request.socket.remoteAddress || 'unknown').slice(0, 64);
@@ -74,15 +111,17 @@ function isAllowedHost(authority: string | undefined, hostHeaders: string[] | un
   return allowedHosts.has(hostname);
 }
 
-function isClipsCreateCall(body: unknown): boolean {
+function countClipsCreateCalls(body: unknown): number {
   const calls = Array.isArray(body) ? body : [body];
-  return calls.some(item => {
-    if (!item || typeof item !== 'object') return false;
+  let count = 0;
+  for (const item of calls) {
+    if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
-    if (rec.method !== 'tools/call') return false;
+    if (rec.method !== 'tools/call') continue;
     const params = rec.params as Record<string, unknown> | undefined;
-    return params?.name === 'clips_create_job';
-  });
+    if (params?.name === 'clips_create_job') count++;
+  }
+  return count;
 }
 
 export async function runHostedHttp(options: HostedOptions = {}) {
@@ -93,6 +132,10 @@ export async function runHostedHttp(options: HostedOptions = {}) {
     ? process.env.ALLOWED_HOSTS.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
     : ['127.0.0.1', 'localhost', 'mcp.craftpodium.com', 'craftpodium.com']);
   const allowedHosts = new Set(rawAllowed);
+  const rawOrigins = options.allowedOrigins ?? (process.env.ALLOWED_ORIGINS
+    ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()).filter(Boolean)
+    : DEFAULT_ALLOWED_ORIGINS);
+  const allowedOrigins = new Set(rawOrigins);
   const now = options.now ?? (() => Date.now());
   const mcpLimiter = createRateLimiter(options.mcpPerMin ?? 60, 60_000, now);
   const clipsLimiter = createRateLimiter(options.clipsCreatePerHour ?? 5, 3_600_000, now);
@@ -104,7 +147,13 @@ export async function runHostedHttp(options: HostedOptions = {}) {
   sweepTimer.unref?.();
 
   const server = createServer({ headersTimeout: 10_000, requestTimeout: 30_000 }, async (request, response) => {
-    setSecurityCorsHeaders(response);
+    const originHeader = request.headers.origin;
+    const originAllowed = originHeader === undefined ? undefined : isAllowedOrigin(originHeader, allowedOrigins);
+    if (originAllowed === false) {
+      setSecurityCorsHeaders(response);
+      return sendError(response, 403, 'Origin not allowed');
+    }
+    setSecurityCorsHeaders(response, originAllowed ? originHeader : undefined);
     if (!isAllowedHost(request.headers.host, request.headersDistinct.host, allowedHosts)) {
       return sendError(response, 421, 'Host not allowed');
     }
@@ -142,13 +191,8 @@ export async function runHostedHttp(options: HostedOptions = {}) {
     }
 
     const ip = clientIp(request, trustProxy);
-    const mcpRate = mcpLimiter.check(ip);
-    if (!mcpRate.allowed) {
-      response.setHeader('Retry-After', String(mcpRate.retryAfterSec));
-      return sendError(response, 429, 'Rate limit exceeded for /mcp');
-    }
-
     let body: unknown;
+    let opCost = 1;
     if (request.method === 'POST') {
       if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
         return sendError(response, 415, 'Use Content-Type: application/json');
@@ -164,8 +208,27 @@ export async function runHostedHttp(options: HostedOptions = {}) {
       if (body === null || typeof body !== 'object') {
         return sendError(response, 400, 'Invalid JSON-RPC request', -32600);
       }
-      if (isClipsCreateCall(body)) {
-        const clipsRate = clipsLimiter.check(ip);
+      if (Array.isArray(body)) {
+        if (body.length === 0 || body.length > MAX_BATCH_SIZE) {
+          return sendError(response, 400, 'Invalid JSON-RPC batch size', -32600);
+        }
+        if (body.some(item => item === null || typeof item !== 'object' || Array.isArray(item))) {
+          return sendError(response, 400, 'Invalid JSON-RPC request', -32600);
+        }
+        opCost = body.length;
+      }
+    }
+
+    const mcpRate = mcpLimiter.check(ip, opCost);
+    if (!mcpRate.allowed) {
+      response.setHeader('Retry-After', String(mcpRate.retryAfterSec));
+      return sendError(response, 429, 'Rate limit exceeded for /mcp');
+    }
+
+    if (request.method === 'POST') {
+      const clipsCost = countClipsCreateCalls(body);
+      if (clipsCost > 0) {
+        const clipsRate = clipsLimiter.check(ip, clipsCost);
         if (!clipsRate.allowed) {
           response.setHeader('Retry-After', String(clipsRate.retryAfterSec));
           return sendError(response, 429, 'Rate limit exceeded for clips_create_job');
@@ -187,9 +250,13 @@ export async function runHostedHttp(options: HostedOptions = {}) {
 
   server.once('close', () => clearInterval(sweepTimer));
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
+    const onError = (err: Error) => {
+      clearInterval(sweepTimer);
+      reject(err);
+    };
+    server.once('error', onError);
     server.listen(port, host, () => {
-      server.removeListener('error', reject);
+      server.removeListener('error', onError);
       resolve();
     });
   });

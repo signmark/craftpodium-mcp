@@ -62,13 +62,39 @@ export function assertValidJobId(jobId: string): string {
   return jobId;
 }
 
+const MAX_UPSTREAM_BYTES = 64 * 1024;
+
+async function readBoundedText(response: Response, maxBytes = MAX_UPSTREAM_BYTES): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error('Upstream Clips API response exceeds size limit');
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new TextDecoder('utf-8').decode(Buffer.concat(chunks, total));
+}
+
 async function fetchJson(url: string, init: RequestInit, timeoutMs = 10_000): Promise<Record<string, unknown>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
-    const text = await response.text();
+    const text = await readBoundedText(response);
     let parsed: Record<string, unknown> = {};
     if (text) {
       try {
@@ -79,8 +105,13 @@ async function fetchJson(url: string, init: RequestInit, timeoutMs = 10_000): Pr
       }
     }
     if (!response.ok) {
-      const msg = typeof parsed.error === 'string' ? parsed.error : `Clips API error (${response.status})`;
-      throw new Error(msg);
+      const rawMsg = typeof parsed.error === 'string'
+        ? parsed.error.replace(/<[^>]*>/g, '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 160)
+        : '';
+      const safeMsg = rawMsg && !/\bat\s+\S+\s*\(|Error:|stack|\/home\/|\/app\//i.test(rawMsg)
+        ? rawMsg
+        : 'Upstream request failed';
+      throw new Error(`Clips API error (${response.status}): ${safeMsg}`);
     }
     return parsed;
   } finally {

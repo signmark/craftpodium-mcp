@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 import { call, listTools } from '../dist/server.js';
+import { assertInputBudget } from '../dist/schemas.js';
+import { clipsJobStatus } from '../dist/tools/clips.js';
 import { runHostedHttp } from '../dist/hosted.js';
 
 const ALL_14_TOOLS = [
@@ -27,16 +30,21 @@ test('all 14 tools reject null, arrays, oversized payloads, null bytes and __pro
   const bigString = 'A'.repeat(210_000);
   const deepObj = Array.from({ length: 40 }).reduce(acc => ({ a: acc }), { leaf: 1 });
   const protoPayload = JSON.parse('{"__proto__":{"polluted":true}}');
+  const ctorPayload = { constructor: { polluted: true } };
+  const prototypePayload = { prototype: { polluted: true } };
 
   for (const name of ALL_14_TOOLS) {
     assert.throws(() => call(name, null));
     assert.throws(() => call(name, []));
     assert.throws(() => call(name, { unexpectedField: 1 }));
-    assert.throws(() => call(name, { a: bigString }));
-    assert.throws(() => call(name, deepObj));
-    assert.throws(() => call(name, protoPayload));
-    assert.throws(() => call(name, { bad: 'hello\u0000world' }));
+    assert.throws(() => call(name, { a: bigString }), /MAX_INPUT/);
+    assert.throws(() => call(name, deepObj), /too complex/);
+    assert.throws(() => call(name, protoPayload), /Forbidden object key/);
+    assert.throws(() => call(name, ctorPayload), /Forbidden object key/);
+    assert.throws(() => call(name, prototypePayload), /Forbidden object key/);
+    assert.throws(() => call(name, { bad: 'hello\u0000world' }), /null bytes/);
   }
+  assert.throws(() => assertInputBudget({ ok: 'hello\u0000world' }), /null bytes/);
   assert.equal(({}).polluted, undefined);
   assert.throws(() => call('generate_nda_document', { partyA: 'Acme\u0000Corp', partyB: 'Beta' }), /null bytes/);
 });
@@ -56,6 +64,17 @@ test('hostile edge cases across all 14 tools: NaN/Infinity/dates/XSS/CRLF/params
     subtotal: 10, tax: 0, grandTotal: 10,
     priceList: { '   ': 10 },
   }));
+  // R2: priceList SKU collision (leading/trailing whitespace rejected in both key orders)
+  assert.throws(() => call('audit_invoice_lines', {
+    lines: [{ name: 'SKU-A', qty: 1, unitPrice: 10, lineTotal: 10 }],
+    subtotal: 10, tax: 0, grandTotal: 10,
+    priceList: { 'SKU-A': 10, ' SKU-A ': 12 },
+  }), /leading or trailing whitespace/);
+  assert.throws(() => call('audit_invoice_lines', {
+    lines: [{ name: 'SKU-A', qty: 1, unitPrice: 10, lineTotal: 10 }],
+    subtotal: 10, tax: 0, grandTotal: 10,
+    priceList: { ' SKU-A ': 12, 'SKU-A': 10 },
+  }), /leading or trailing whitespace/);
 
   // 2. validate_iban & 3. validate_tax_id
   assert.equal(call('validate_iban', { iban: 'DE00INVALID' }).valid, false);
@@ -126,7 +145,56 @@ test('local hosted HTTP server rejects malformed/oversized/host-spoofed requests
   });
   assert.equal(badJson.status, 400);
 
-  // Primitive JSON-RPC body (null / number)
+  // Empty array [] -> 400
+  const emptyArr = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: '[]',
+  });
+  assert.equal(emptyArr.status, 400);
+
+  // Foreign Origin -> 403 without ACAO
+  const evilOrigin = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(evilOrigin.status, 403);
+  assert.equal(evilOrigin.headers.get('access-control-allow-origin'), null);
+
+  // Trusted Origin -> 200 with reflected ACAO + Vary: Origin
+  const goodOrigin = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Origin: 'https://craftpodium.com',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(goodOrigin.status, 200);
+  assert.equal(goodOrigin.headers.get('access-control-allow-origin'), 'https://craftpodium.com');
+  assert.match(goodOrigin.headers.get('vary') || '', /Origin/);
+
+  // Absent Origin -> 200 without ACAO
+  const noOrigin = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(noOrigin.status, 200);
+  assert.equal(noOrigin.headers.get('access-control-allow-origin'), null);
+
+  // Host check -> 421
+  const badHost = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: '/health', headers: { Host: 'evil.example' } }, res => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(badHost, 421);
   const nullJson = await fetch(`${base}/mcp`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
@@ -166,4 +234,46 @@ test('local hosted HTTP server rejects malformed/oversized/host-spoofed requests
     const body = await res.json();
     assert.equal(body.result?.isError, undefined);
   }
+});
+
+test('R2: batch rate limit charges per operation & clips upstream bounds/sanitizes errors', async t => {
+  const limitedServer = await runHostedHttp({ port: 0, host: '127.0.0.1', mcpPerMin: 5 });
+  t.after(() => new Promise(resolve => limitedServer.close(() => resolve())));
+  const lPort = limitedServer.address().port;
+  const batchCall = (count) => fetch(`http://127.0.0.1:${lPort}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify(Array.from({ length: count }, (_, i) => ({
+      jsonrpc: '2.0', id: i + 1, method: 'tools/list',
+    }))),
+  });
+  const firstBatch = await batchCall(4);
+  assert.equal(firstBatch.status, 200);
+  const secondBatch = await batchCall(2);
+  assert.equal(secondBatch.status, 429);
+
+  // Clips upstream error sanitization & 64 KB response cap
+  let mode = 'html-error';
+  const mockClips = http.createServer((_req, res) => {
+    if (mode === 'html-error') {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: '<script>alert(1)</script> Error: boom at /app/src/index.ts:10' }));
+    } else {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('x'.repeat(70 * 1024));
+    }
+  });
+  await new Promise(r => mockClips.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => mockClips.close(() => r())));
+  const clipsBase = `http://127.0.0.1:${mockClips.address().port}`;
+
+  await assert.rejects(
+    () => clipsJobStatus({ jobId: 'valid_job_1234' }, clipsBase),
+    /Clips API error \(500\): Upstream request failed/,
+  );
+  mode = 'oversize';
+  await assert.rejects(
+    () => clipsJobStatus({ jobId: 'valid_job_1234' }, clipsBase),
+    /exceeds size limit/,
+  );
 });
