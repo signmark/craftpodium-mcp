@@ -30,6 +30,7 @@ export function cron(args: z.output<typeof cronSchema>) {
   const months = cronField(fields[3], 1, 12, 'month');
   const weekdays = cronField(fields[4], 0, 7, 'day-of-week');
   const start = args.from ? new Date(args.from) : new Date();
+  if (Number.isNaN(start.getTime())) throw new Error('Invalid from timestamp');
   const day = new Date(start);
   day.setUTCHours(0, 0, 0, 0);
   const next: string[] = [];
@@ -62,7 +63,7 @@ const reservedTypes = new Set([
   'infer', 'instanceof', 'interface', 'let', 'module', 'namespace', 'never', 'new', 'null', 'number',
   'object', 'package', 'private', 'protected', 'public', 'return', 'static', 'string', 'super',
   'switch', 'symbol', 'this', 'throw', 'true', 'try', 'type', 'typeof', 'undefined', 'unique',
-  'unknown', 'var', 'void', 'while', 'with', 'yield',
+  'unknown', 'var', 'void', 'while', 'with', 'yield', '__proto__', 'prototype',
 ]);
 
 function inferType(value: unknown, indent: string): string {

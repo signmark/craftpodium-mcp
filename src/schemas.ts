@@ -16,6 +16,7 @@ export function assertInputBudget(value: unknown): void {
     if (++nodes > MAX_NODES || item.depth > MAX_DEPTH) throw new Error('Input is too complex');
     if (typeof child === 'string') {
       if (child.length > MAX_INPUT) throw new Error('Input exceeds MAX_INPUT');
+      if (child.includes('\u0000')) throw new Error('Input must not contain null bytes');
       bytes += Buffer.byteLength(JSON.stringify(child));
     } else if (child && typeof child === 'object') {
       const entries = Array.isArray(child)
@@ -26,6 +27,10 @@ export function assertInputBudget(value: unknown): void {
       for (const entry of entries) {
         if (entry.key !== undefined) {
           if (entry.key.length > MAX_INPUT) throw new Error('Input exceeds MAX_INPUT');
+          if (entry.key.includes('\u0000')) throw new Error('Input must not contain null bytes');
+          if (entry.key === '__proto__' || entry.key === 'constructor' || entry.key === 'prototype') {
+            throw new Error('Forbidden object key');
+          }
           bytes += Buffer.byteLength(JSON.stringify(entry.key)) + 1;
         }
         pending.push({ value: entry.value, depth: item.depth + 1 });
@@ -62,7 +67,10 @@ export const auditSchema = z.object({
   taxRate: money('Optional tax rate in percent, applied to the declared subtotal').optional(),
   grandTotal: money('Declared total including tax'),
   currency: currency.optional(),
-  priceList: z.record(z.string().min(1).max(160), money('Contracted unit price')).optional()
+  priceList: z.record(
+    z.string().min(1).max(160).refine(k => k.trim() === k && k.length > 0, 'Price list keys must not have leading or trailing whitespace'),
+    money('Contracted unit price'),
+  ).optional()
     .describe('Contract rates indexed by exact item name or SKU'),
   invoiceNumbers: z.array(z.union([
     label('Invoice number'),
@@ -167,7 +175,10 @@ export const csvDiffSchema = z.object({
 
 export const utmSchema = z.object({
   url: label('Absolute HTTP or HTTPS URL', 4_096),
-  params: z.record(z.string().min(1).max(100), z.union([z.string().max(800), z.number().finite(), z.boolean()]))
+  params: z.record(
+    z.string().min(1).max(100).regex(/^[^\x00-\x1f\x7f]+$/u),
+    z.union([z.string().max(800).regex(/^[^\x00-\x1f\x7f]*$/u), z.number().finite(), z.boolean()]),
+  ).refine(obj => Object.keys(obj).length <= 200, 'Too many UTM parameters')
     .default({}).describe('Campaign parameters, such as utm_source and utm_campaign'),
 }).strict();
 
@@ -185,5 +196,5 @@ export const clipsCreateSchema = z.object({
 
 export const clipsJobStatusSchema = z.object({
   jobId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/).describe('Clip job identifier returned by clips_create_job.'),
-  token: z.string().min(1).max(256).optional().describe('Optional job access token if required by the backend.'),
+  token: z.string().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/u).optional().describe('Optional job access token if required by the backend.'),
 }).strict();
