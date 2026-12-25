@@ -61,11 +61,11 @@ function clientIp(request: IncomingMessage, trustProxy: boolean): string {
     const xff = request.headers['x-forwarded-for'];
     const raw = Array.isArray(xff) ? xff[0] : xff;
     if (raw) {
-      const first = raw.split(',')[0]?.trim();
+      const first = raw.split(',')[0]?.trim().slice(0, 64);
       if (first) return first;
     }
   }
-  return request.socket.remoteAddress || 'unknown';
+  return (request.socket.remoteAddress || 'unknown').slice(0, 64);
 }
 
 function isAllowedHost(authority: string | undefined, hostHeaders: string[] | undefined, allowedHosts: Set<string>): boolean {
@@ -160,6 +160,9 @@ export async function runHostedHttp(options: HostedOptions = {}) {
         return error instanceof MessageTooLarge
           ? sendError(response, 413, 'Request exceeds message size limit')
           : sendError(response, 400, 'Invalid JSON body', -32700);
+      }
+      if (body === null || typeof body !== 'object') {
+        return sendError(response, 400, 'Invalid JSON-RPC request', -32600);
       }
       if (isClipsCreateCall(body)) {
         const clipsRate = clipsLimiter.check(ip);

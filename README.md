@@ -1,6 +1,22 @@
 # Craft Podium MCP Tools
 
-Twelve deterministic tools for invoice checks, B2B documents, and developer workflows. Connect an MCP client to a local process over stdio or Streamable HTTP. No API key is required. The server processes tool inputs in memory and makes no outbound calls while serving tools.
+Fourteen tools for invoice checks, B2B documents, developer workflows, and YouTube 9:16 clipping. Connect an MCP client to the hosted remote endpoint (`https://mcp.craftpodium.com/mcp`) or run a local process over stdio or Streamable HTTP. No API key is required. The 12 core tools process inputs deterministically in memory with no outbound calls; `clips_create_job` and `clips_job_status` communicate with `https://clips.craftpodium.com`.
+
+## Hosted Remote MCP
+
+Connect directly without local installation:
+
+```json
+{
+  "mcpServers": {
+    "craftpodium-tools": {
+      "url": "https://mcp.craftpodium.com/mcp"
+    }
+  }
+}
+```
+
+Health check: `GET https://mcp.craftpodium.com/health`. Support: `support@craftpodium.com`.
 
 ## Quick start
 
@@ -78,6 +94,8 @@ The HTTP server binds to `127.0.0.1` and accepts the matching `Host` authorities
 | `diff_structured_csv` | Added and removed rows, plus changed fields when a unique key column is supplied. |
 | `build_utm_url` | An HTTP or HTTPS campaign URL with encoded query parameters. |
 | `check_wcag_contrast` | Contrast ratio with AA and AAA thresholds for normal and large text. |
+| `clips_create_job` | Create a vertical 9:16 clipping job on clips.craftpodium.com from a YouTube URL. |
+| `clips_job_status` | Check the processing phase, clips and outputs of a clips.craftpodium.com job. |
 
 ### Tool details
 
