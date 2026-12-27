@@ -1,8 +1,7 @@
 # Craft Podium MCP Tools
 
 [![Craft Podium MCP server](https://glama.ai/mcp/servers/signmark/craftpodium-mcp/badge)](https://glama.ai/mcp/servers/signmark/craftpodium-mcp)
-
-> [M8ven Trust Index — craftpodium-mcp](https://m8ven.ai/mcp/signmark/craftpodium-mcp)
+[![M8ven Score](https://m8ven.ai/badge/mcp/signmark/craftpodium-mcp)](https://m8ven.ai/mcp/signmark/craftpodium-mcp?s=readme)
 
 Fourteen tools for invoice checks, B2B documents, developer workflows, and YouTube 9:16 clipping. Connect an MCP client to the hosted remote endpoint (`https://mcp.craftpodium.com/mcp`) or run a local process over stdio or Streamable HTTP. No API key is required. The 12 core tools process inputs deterministically in memory with no outbound calls; `clips_create_job` and `clips_job_status` communicate with `https://clips.craftpodium.com`.
 
