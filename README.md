@@ -1,5 +1,7 @@
 # Craft Podium MCP Tools
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-signmark-craftpodium-mcp-a9dbe8eb/badge.svg)](https://www.tensorblock.co/mcp/servers/github-signmark-craftpodium-mcp-a9dbe8eb)
+
 [![Craft Podium MCP server](https://glama.ai/mcp/servers/signmark/craftpodium-mcp/badge)](https://glama.ai/mcp/servers/signmark/craftpodium-mcp)
 [![M8ven Score](https://m8ven.ai/badge/mcp/signmark/craftpodium-mcp)](https://m8ven.ai/mcp/signmark/craftpodium-mcp?s=readme)
 
